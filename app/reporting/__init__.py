@@ -1,0 +1,1 @@
+"""CandyBench - Genome Workbench package."""
