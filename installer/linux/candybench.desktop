@@ -1,0 +1,8 @@
+[Desktop Entry]
+Name=CandyBench - Genome Workbench
+Comment=Cross-platform Bioinformatics Desktop Workbench
+Exec=CandyBench
+Icon=candy-workbench
+Terminal=false
+Type=Application
+Categories=Science;Biology;Education;
