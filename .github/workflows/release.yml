@@ -1,0 +1,261 @@
+name: Build & Publish GitHub Release
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version (e.g., 1.0.0)"
+        required: true
+        default: "1.0.0"
+
+permissions:
+  contents: write
+
+jobs:
+  resolve-version:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.ver.outputs.version }}
+      tag: ${{ steps.ver.outputs.tag }}
+    steps:
+      - id: ver
+        shell: bash
+        run: |
+          if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
+            RAW="${{ github.event.inputs.version }}"
+          else
+            RAW="${GITHUB_REF_NAME}"
+          fi
+          CLEAN="${RAW#v}"
+          echo "version=${CLEAN}" >> "$GITHUB_OUTPUT"
+          echo "tag=v${CLEAN}" >> "$GITHUB_OUTPUT"
+
+  build-windows-x64:
+    name: Build Windows (x64 Installer .exe)
+    needs: resolve-version
+    runs-on: windows-latest
+    env:
+      CANDYBENCH_VERSION: ${{ needs.resolve-version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements/development.txt
+      - name: Run offline & GUI smoke tests
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: python -m unittest discover -s tests -p "test_*.py" -v
+      - name: Ensure Inno Setup 6 is installed
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "C:\Program Files (x86)\Inno Setup 6\ISCC.exe")) {
+            choco install innosetup -y --no-progress
+          }
+      - name: Build Windows PyInstaller bundle & Inno Setup installer
+        run: python scripts/build_windows.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: installer-windows-x64
+          path: dist/installers/*.exe
+          if-no-files-found: error
+
+  build-macos-arm64:
+    name: Build macOS (Apple Silicon .dmg)
+    needs: resolve-version
+    runs-on: macos-15
+    env:
+      CANDYBENCH_VERSION: ${{ needs.resolve-version.outputs.version }}
+      APPLE_SIGN_IDENTITY: ${{ secrets.APPLE_SIGN_IDENTITY }}
+      APPLE_NOTARY_PROFILE: ${{ secrets.APPLE_NOTARY_PROFILE }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements/development.txt
+      - name: Run offline & GUI smoke tests
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: python -m unittest discover -s tests -p "test_*.py" -v
+      - name: Build macOS Apple Silicon .dmg
+        run: python scripts/build_macos.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: installer-macos-arm64
+          path: dist/installers/*.dmg
+          if-no-files-found: error
+
+  build-macos-x64:
+    name: Build macOS (Intel x64 .dmg)
+    needs: resolve-version
+    runs-on: macos-15-intel
+    continue-on-error: true
+    env:
+      CANDYBENCH_VERSION: ${{ needs.resolve-version.outputs.version }}
+      APPLE_SIGN_IDENTITY: ${{ secrets.APPLE_SIGN_IDENTITY }}
+      APPLE_NOTARY_PROFILE: ${{ secrets.APPLE_NOTARY_PROFILE }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements/development.txt
+      - name: Run offline & GUI smoke tests
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: python -m unittest discover -s tests -p "test_*.py" -v
+      - name: Build macOS Intel .dmg
+        run: python scripts/build_macos.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: installer-macos-x64
+          path: dist/installers/*.dmg
+          if-no-files-found: error
+
+  build-linux-x64:
+    name: Build Linux (x64 .AppImage & .deb)
+    needs: resolve-version
+    runs-on: ubuntu-22.04
+    env:
+      CANDYBENCH_VERSION: ${{ needs.resolve-version.outputs.version }}
+      APPIMAGE_EXTRACT_AND_RUN: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+      - name: Install Linux Qt & packaging tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libegl1 libxkbcommon0 libxcb-cursor0 libgl1 dpkg-dev
+          curl -fSL -o /tmp/appimagetool https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
+          chmod +x /tmp/appimagetool
+          sudo mv /tmp/appimagetool /usr/local/bin/appimagetool
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements/development.txt
+      - name: Run offline & GUI smoke tests
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: python -m unittest discover -s tests -p "test_*.py" -v
+      - name: Build Linux x64 .deb & .AppImage
+        run: python scripts/build_linux.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: installer-linux-x64
+          path: |
+            dist/installers/*.deb
+            dist/installers/*.AppImage
+          if-no-files-found: error
+
+  build-linux-arm64:
+    name: Build Linux (ARM64 .deb & .AppImage)
+    needs: resolve-version
+    runs-on: ubuntu-24.04-arm
+    continue-on-error: true
+    env:
+      CANDYBENCH_VERSION: ${{ needs.resolve-version.outputs.version }}
+      APPIMAGE_EXTRACT_AND_RUN: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+      - name: Install Linux ARM64 Qt & packaging tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libegl1 libxkbcommon0 libxcb-cursor0 libgl1 dpkg-dev
+          curl -fSL -o /tmp/appimagetool https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-aarch64.AppImage
+          chmod +x /tmp/appimagetool
+          sudo mv /tmp/appimagetool /usr/local/bin/appimagetool
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements/development.txt
+      - name: Run offline & GUI smoke tests
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: python -m unittest discover -s tests -p "test_*.py" -v
+      - name: Build Linux ARM64 .deb & .AppImage
+        run: python scripts/build_linux.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: installer-linux-arm64
+          path: |
+            dist/installers/*.deb
+            dist/installers/*.AppImage
+          if-no-files-found: error
+
+  publish-release:
+    name: Publish GitHub Release
+    needs:
+      - resolve-version
+      - build-windows-x64
+      - build-macos-arm64
+      - build-macos-x64
+      - build-linux-x64
+      - build-linux-arm64
+    if: always() && (needs.build-windows-x64.result == 'success' || needs.build-macos-arm64.result == 'success' || needs.build-linux-x64.result == 'success')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download all built installers
+        uses: actions/download-artifact@v4
+        with:
+          path: release_assets
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS.txt
+        shell: bash
+        run: |
+          cd release_assets
+          sha256sum * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Publish Release to GitHub Releases
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.resolve-version.outputs.tag }}
+          name: CandyBench - Genome Workbench ${{ needs.resolve-version.outputs.tag }} — More Security
+          draft: false
+          prerelease: false
+          body: |
+            ## CandyBench - Genome Workbench ${{ needs.resolve-version.outputs.tag }} — More Security
+
+            **More Security** release introducing authenticated encryption at rest, strict API/network hardening, memory & buffer boundary guards, and dedicated security regression tests:
+            - **Encryption & Key Hygiene:** AES-256-GCM authenticated encryption at rest for SQLite metadata, project notes & query cache, Scrypt + AES-256-GCM encrypted backups (`.sqlite3.cbenc`) and encrypted ZIP exports (`.zip.cbenc`), DPAPI / AES-256-GCM local secret storage, and `ctypes.memset` key buffer zeroization.
+            - **API, Buffer & Injection Defense:** Strict TLS 1.2+ enforcement, SSRF & 3xx redirect domain allowlist validation, bounded HTTP/FASTA/GZIP/DSL memory buffers, ZIP-bomb & symlink protection, NCBI API key log redaction + CLI `NCBI_API_KEY` env-var isolation, SQL identifier validation, and CSV/Excel formula injection sanitization.
+            - **Parallel Downloads:** Thread-local HTTP sessions, unified NCBI `RateLimiter` with `Retry-After` `HTTP 429` backoff, and automatic cleanup of temporary downloaded `.zip` packages.
+            - **Scientific Accuracy:** Bidirectional `BLASTp` query/subject coverage, `HMMER --domtblout` domain coverage filtering + `WP_` header fallback, and 6-layer false-positive filtering for short protein symbols, homonyms (`PspA`), modifiers, and cohort length outliers.
+            - **Database & UI Stability:** Added missing SQLite child foreign-key indexes and fast atomic bulk `delete_assemblies()` (fixes freeze when removing all genomes from existing projects), full inspector/Table Builder reset on delete, full NCBI Datasets batch pagination (`page_size=100` + `next_page_token` for >20 accessions), **Retry Failed Keys** with automatic timeout/429 rescheduling, **All** database view in `Files`, **A–Z / Z–A** sorting in `Table Builder` & Heatmaps, and smooth jitter-free sliding-pill navigation.
+
+            Download the standalone installer for your platform from **Assets** below (no Python, pip, or CLI setup required) and verify integrity using `SHA256SUMS.txt`.
+
+            | Operating System | Installer Asset | Installation |
+            |---|---|---|
+            | **Windows 10 / 11 (x64)** | `CandyBench-${{ needs.resolve-version.outputs.version }}-Windows-x64-Setup.exe` | Run the installer and follow the Setup Wizard |
+            | **macOS (Apple Silicon)** | `CandyBench-${{ needs.resolve-version.outputs.version }}-macOS-AppleSilicon-arm64.dmg` | Open the `.dmg` and drag `CandyBench.app` into `Applications` |
+            | **macOS (Intel x64)** | `CandyBench-${{ needs.resolve-version.outputs.version }}-macOS-Intel-x64.dmg` | Open the `.dmg` and drag `CandyBench.app` into `Applications` |
+            | **Linux (Ubuntu / Debian)** | `CandyBench-${{ needs.resolve-version.outputs.version }}-Linux-amd64.deb` | Install via `sudo apt install ./CandyBench-*.deb` |
+            | **Linux (Portable x64 / ARM64)** | `CandyBench-${{ needs.resolve-version.outputs.version }}-Linux-*.AppImage` | `chmod +x` and run |
+
+          files: |
+            release_assets/*
